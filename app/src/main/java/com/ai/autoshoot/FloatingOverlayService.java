@@ -7,7 +7,6 @@ import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
-import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.hardware.display.DisplayManager;
@@ -59,52 +58,74 @@ public class FloatingOverlayService extends Service {
         if (intent != null && intent.hasExtra("RESULT_CODE")) {
             int resultCode = intent.getIntExtra("RESULT_CODE", Activity.RESULT_CANCELED);
             Intent data = intent.getParcelableExtra("DATA");
-            MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
-            if (mpm != null && data != null) {
-                mediaProjection = mpm.getMediaProjection(resultCode, data);
-                setupScreenReader();
+            MediaProjectionManager projectionManager = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+            if (projectionManager != null && data != null) {
+                mediaProjection = projectionManager.getMediaProjection(resultCode, data);
+                startScreenCapture();
             }
         }
         return START_NOT_STICKY;
     }
 
     private void startForegroundNotification() {
-        String channelId = "ai_autoshoot_channel";
+        String channelId = "auto_shoot_channel";
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationChannel channel = new NotificationChannel(channelId, "AI Auto-Shoot Overlay", NotificationManager.IMPORTANCE_LOW);
-            getSystemService(NotificationManager.class).createNotificationChannel(channel);
+            NotificationChannel channel = new NotificationChannel(
+                    channelId,
+                    "AI Auto-Shoot Overlay",
+                    NotificationManager.IMPORTANCE_LOW
+            );
+            NotificationManager manager = getSystemService(NotificationManager.class);
+            if (manager != null) {
+                manager.createNotificationChannel(channel);
+            }
         }
-        Notification notification = new Notification.Builder(this, channelId)
-                .setContentTitle("AI Football Auto-Shoot Active")
-                .setContentText("Floating radar running over apps")
-                .setSmallIcon(android.R.drawable.ic_menu_compass)
+        Notification.Builder builder = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                ? new Notification.Builder(this, channelId)
+                : new Notification.Builder(this);
+
+        Notification notification = builder
+                .setContentTitle("AI Vanish Auto-Shoot Active")
+                .setContentText("Monitoring screen target...")
+                .setSmallIcon(android.R.drawable.ic_menu_mylocation)
                 .build();
-        startForeground(101, notification);
+
+        startForeground(1, notification);
     }
 
-    private void setupScreenReader() {
+    private void startScreenCapture() {
+        if (mediaProjection == null) return;
         DisplayMetrics metrics = getResources().getDisplayMetrics();
         screenWidth = metrics.widthPixels;
         screenHeight = metrics.heightPixels;
         screenDensity = metrics.densityDpi;
 
         imageReader = ImageReader.newInstance(screenWidth, screenHeight, PixelFormat.RGBA_8888, 2);
-        virtualDisplay = mediaProjection.createVirtualDisplay("ScreenCapture",
-                screenWidth, screenHeight, screenDensity,
+        virtualDisplay = mediaProjection.createVirtualDisplay(
+                "ScreenCapture",
+                screenWidth,
+                screenHeight,
+                screenDensity,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                imageReader.getSurface(), null, null);
+                imageReader.getSurface(),
+                null,
+                null
+        );
     }
 
     private void setupOverlays() {
-        if (windowManager != null) return;
+        if (panelView != null) return;
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
-        int layoutFlag = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+
+        int layoutFlag = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
                 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                 : WindowManager.LayoutParams.TYPE_PHONE;
 
         crosshairView = new TextView(this);
         crosshairView.setText("🎯");
         crosshairView.setTextSize(28);
+        crosshairView.setTextColor(Color.RED);
+
         targetParams = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -226,10 +247,70 @@ public class FloatingOverlayService extends Service {
     private void startWatchLoop() {
         handler.postDelayed(new Runnable() {
             @Override
-            public void run() {
+                        public void run() {
                 if (!isMonitoring) return;
                 int currentColor = getPixelColorAt(targetScreenX, targetScreenY);
                 if (currentColor != Color.TRANSPARENT && isColorDifferent(lockedPixelColor, currentColor)) {
                     isMonitoring = false;
                     statusLabel.setText("💥 ICON HIDDEN -> SHOOTING!");
                     if (AutoClickAccessibilityService.instance != null) {
+                        AutoClickAccessibilityService.instance.performClick(targetScreenX, targetScreenY);
+                    }
+                    return;
+                }
+                handler.postDelayed(this, 100);
+            }
+        }, 100);
+    }
+
+    private int getPixelColorAt(int x, int y) {
+        if (imageReader == null) return Color.TRANSPARENT;
+        Image image = null;
+        try {
+            image = imageReader.acquireLatestImage();
+            if (image == null) return Color.TRANSPARENT;
+
+            Image.Plane[] planes = image.getPlanes();
+            ByteBuffer buffer = planes[0].getBuffer();
+            int pixelStride = planes[0].getPixelStride();
+            int rowStride = planes[0].getRowStride();
+            int rowPadding = rowStride - pixelStride * screenWidth;
+
+            int safeX = Math.max(0, Math.min(x, screenWidth - 1));
+            int safeY = Math.max(0, Math.min(y, screenHeight - 1));
+
+            int offset = safeY * (screenWidth * pixelStride + rowPadding) + safeX * pixelStride;
+            int r = buffer.get(offset) & 0xff;
+            int g = buffer.get(offset + 1) & 0xff;
+            int b = buffer.get(offset + 2) & 0xff;
+            int a = buffer.get(offset + 3) & 0xff;
+
+            return Color.argb(a, r, g, b);
+        } catch (Exception e) {
+            return Color.TRANSPARENT;
+        } finally {
+            if (image != null) {
+                image.close();
+            }
+        }
+    }
+
+    private boolean isColorDifferent(int color1, int color2) {
+        int diffR = Math.abs(Color.red(color1) - Color.red(color2));
+        int diffG = Math.abs(Color.green(color1) - Color.green(color2));
+        int diffB = Math.abs(Color.blue(color1) - Color.blue(color2));
+        return (diffR + diffG + diffB) > 45;
+    }
+
+    @Override
+    public void onDestroy() {
+        super.onDestroy();
+        isMonitoring = false;
+        if (panelView != null && windowManager != null) windowManager.removeView(panelView);
+        if (crosshairView != null && windowManager != null) windowManager.removeView(crosshairView);
+        if (virtualDisplay != null) virtualDisplay.release();
+        if (imageReader != null) imageReader.close();
+        if (mediaProjection != null) mediaProjection.stop();
+    }
+}
+
