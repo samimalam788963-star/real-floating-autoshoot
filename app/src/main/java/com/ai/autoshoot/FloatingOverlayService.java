@@ -254,7 +254,7 @@ public class FloatingOverlayService extends Service {
                     isMonitoring = false;
                     statusLabel.setText("💥 ICON HIDDEN -> SHOOTING!");
                     if (AutoClickAccessibilityService.instance != null) {
-                        AutoClickAccessibilityService.instance.performClick(targetScreenX, targetScreenY);
+                        AutoClickAccessibilityService.instance.performTap(targetScreenX, targetScreenY);
                     }
                     return;
                 }
